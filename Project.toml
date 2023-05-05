@@ -1,0 +1,7 @@
+name = "TEMPOFiles"
+uuid = "95838280-ed7e-4363-90b3-4731a9ae7f6f"
+authors = ["Ujjwal Panda <ujjwalpanda97@gmail.com> and contributors"]
+version = "0.0.1"
+
+[compat]
+julia = "1.8"
