@@ -1,7 +1,13 @@
 name = "TEMPOFiles"
-version = "0.0.1"
+version = "0.1.0"
 uuid = "95838280-ed7e-4363-90b3-4731a9ae7f6f"
 authors = ["Ujjwal Panda <ujjwalpanda97@gmail.com>"]
 
+[deps]
+OrderedCollections = "bac558e1-5e72-5ebc-8fee-abe8a469f55d"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+
 [compat]
-julia = "1.9"
+OrderedCollections = "1"
+Printf = "1"
+julia = "1.10"
