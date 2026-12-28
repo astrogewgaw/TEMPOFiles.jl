@@ -8,7 +8,11 @@ const COMMANDS = (
     "SIM", "SKIP", "TIME", "TRACK", "ZAWGT", "FORMAT", "END",
 )
 
-isprinceton(l) = length(l) ≥ 2 && l[2] == ' ' && (isdigit(l[1]) || 'a' ≤ l[1] ≤ 'z' || l[1] == '@')
+# Byte `i` of a line, as columns are bytes; a space past its end.
+byte(l, i) = i ≤ ncodeunits(l) ? Char(codeunit(l, i)) : ' '
+
+isprinceton(l) = ncodeunits(l) ≥ 2 && byte(l, 2) == ' ' &&
+    (isdigit(byte(l, 1)) || 'a' ≤ byte(l, 1) ≤ 'z' || byte(l, 1) == '@')
 iscomment(l) = startswith(l, "C ") || startswith(l, "c ") || startswith(l, '#') ||
     startswith(l, "CC ") || l == "C"
 function iscommand(l)
@@ -17,7 +21,7 @@ function iscommand(l)
 end
 
 # Bytes [a, b) of `line` (0-based, as the column numbers of toa.txt), clamped.
-cols(line, a, b) = String(line[(a + 1):min(b, lastindex(line))])
+cols(line, a, b) = String(codeunits(line)[(a + 1):min(b, end)])
 
 function opt(s, what)
     isempty(strip(s)) && return nothing
@@ -103,7 +107,25 @@ const TOAFIELDS = (:format, :name, :freq, :toamjdi, :toamjdf, :toaerr, :obs, :dm
 sametoa(a, b) = all(k -> isequal(get(a, k, nothing), get(b, k, nothing)), TOAFIELDS)
 
 function fits(s, width, what)
-    length(s) ≤ width || throw(ArgumentError("$what `$s` is wider than $width columns"))
+    ncodeunits(s) ≤ width || throw(ArgumentError("$what `$s` is wider than $width columns"))
+    return s
+end
+
+# `s` padded to `width` bytes.
+padto(s, width) = s * " "^(width - ncodeunits(s))
+
+# `x` in a column of a fixed-column format. A value that does not fit, or an
+# uncertainty that would become zero, is an error.
+function column(x, width, decimals, what)
+    s = fits(@sprintf("%*.*f", width, decimals, x), width, what)
+    what == "uncertainty" && x != 0 && parse(Float64, s) == 0 &&
+        throw(ArgumentError("uncertainty $x is too small for this TOA format"))
+    return s
+end
+
+function token(s, what)
+    isempty(s) && throw(ArgumentError("a TEMPO2 TOA needs a $what"))
+    any(isspace, s) && throw(ArgumentError("TEMPO2 $what `$s` has a space"))
     return s
 end
 
@@ -124,11 +146,13 @@ function formattoa(t)
         end
         unchanged && return raw
     end
-    m = formatmjd(t[:toamjdi], t[:toamjdf], max(t[:decimals], 1))
+    # As many decimals as fit: any number in TEMPO2, 14 in 20 columns, or 13.
+    most = t[:format] == :tempo2 ? typemax(Int) : t[:format] == :princeton ? 14 : 13
+    m = formatmjd(t[:toamjdi], t[:toamjdf], clamp(t[:decimals], 1, most))
     function fixed(width)
-        ip, fp = occursin('.', m) ? split(m, '.') : (m, "")
+        ip, fp = split(m, '.')
         fits(ip, width, "TOA")
-        return lpad(ip, width) * "." * rpad(fp[1:min(13, end)], 13)
+        return lpad(ip, width) * "." * rpad(fp, 13)
     end
     name, obs = t[:name], t[:obs]
     format = t[:format]
@@ -137,27 +161,31 @@ function formattoa(t)
         fits(obs, 1, "site")
         fits(name, 13, "name")
         fits(m, 20, "TOA")
-        s = obs * " " * rpad(name, 13) * @sprintf("%9.3f", t[:freq]) * lpad(m, 20) *
-            @sprintf("%9.2f", t[:toaerr])
-        t[:dm] === nothing || (s *= " "^15 * @sprintf("%10.4f", t[:dm]))
+        s = obs * " " * padto(name, 13) * column(t[:freq], 9, 3, "frequency") * lpad(m, 20) *
+            column(t[:toaerr], 9, 2, "uncertainty")
+        t[:dm] === nothing || (s *= " "^15 * column(t[:dm], 10, 4, "DM correction"))
         return s
     elseif format == :parkes
         fits(obs, 1, "site")
         fits(name, 24, "name")
-        return " " * rpad(name, 24) * @sprintf("%9.3f", t[:freq]) * fixed(7) *
-            @sprintf("%8.2f%8.2f", something(t[:phase], 0.0), t[:toaerr]) * " "^8 * obs
+        return " " * padto(name, 24) * column(t[:freq], 9, 3, "frequency") * fixed(7) *
+            column(something(t[:phase], 0.0), 8, 2, "phase offset") *
+            column(t[:toaerr], 8, 2, "uncertainty") * " "^8 * obs
     elseif format == :itoa
         fits(obs, 2, "site")
         fits(name, 9, "name")
-        return rpad(name, 9) * fixed(5) *
-            @sprintf("%6.2f%11.4f%10.6f  ", t[:toaerr], t[:freq], something(t[:dm], 0.0)) *
-            rpad(obs, 2)
+        return padto(name, 9) * fixed(5) * column(t[:toaerr], 6, 2, "uncertainty") *
+            column(t[:freq], 11, 4, "frequency") *
+            column(something(t[:dm], 0.0), 10, 6, "DM correction") * "  " * rpad(obs, 2)
     else
-        (isempty(name) || isempty(obs)) &&
-            throw(ArgumentError("TEMPO2 TOAs need a name and a site"))
-        s = name * @sprintf(" %.6f ", t[:freq]) * m * @sprintf(" %.3f ", t[:toaerr]) * obs
-        for (k, v) in t[:flags]
-            s *= " -" * k * " " * v
+        s = join(
+            (token(name, "name"), atleast(t[:freq], 6), m, atleast(t[:toaerr], 3), token(obs, "site")),
+            " ",
+        )
+        for (i, (k, v)) in enumerate(t[:flags])
+            s *= " -" * token(k, "flag") * " "
+            # Only the last flag may lack a value.
+            isempty(v) && i == length(t[:flags]) || (s *= token(v, "value of flag `$k`"))
         end
         return s
     end
@@ -184,7 +212,8 @@ function loadtoas(s::IO)
     tempo2 = false
     for (i, l) in enumerate(lines)
         e = try
-            if isprinceton(l)
+            # After FORMAT 1, every TOA is a TEMPO2 one.
+            if !tempo2 && isprinceton(l)
                 parsetoa(l, :princeton)
             elseif iscomment(l)
                 OrderedDict{Symbol, Any}(:kind => :comment, :text => l)
@@ -194,11 +223,11 @@ function loadtoas(s::IO)
                 OrderedDict{Symbol, Any}(:kind => :command, :text => l)
             elseif isempty(strip(l))
                 OrderedDict{Symbol, Any}(:kind => :blank, :text => l)
-            elseif startswith(l, ' ') && length(l) > 41 && l[42] == '.'
+            elseif !tempo2 && startswith(l, ' ') && byte(l, 42) == '.'
                 parsetoa(l, :parkes)
-            elseif tempo2 || length(l) > 80
+            elseif tempo2 || ncodeunits(l) > 80
                 parsetoa(l, :tempo2)
-            elseif !isspace(l[1]) && length(l) > 14 && !isspace(l[2]) && l[15] == '.'
+            elseif !isspace(byte(l, 1)) && !isspace(byte(l, 2)) && byte(l, 15) == '.'
                 parsetoa(l, :itoa)
             else
                 throw(ArgumentError("unrecognised line `$l`"))
@@ -218,7 +247,9 @@ end
 
 Save a `.tim` file. Lines loaded with [`loadtoas`](@ref) are written back
 byte for byte; an edited TOA is formatted afresh. With `format`, every TOA is
-converted to it (a `FORMAT 1` command is added when converting to TEMPO2).
+converted to it (a `FORMAT 1` command is added when converting to TEMPO2), and
+loses what that format has no place for: flags outside TEMPO2, and the DM and
+phase offset in it.
 Nothing is written if a TOA cannot be formatted, and the file is written
 atomically.
 """

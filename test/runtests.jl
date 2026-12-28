@@ -186,6 +186,87 @@ end
         end
     end
 
+    @testset "Saving over files, links, directories and pipes" begin
+        mktempdir() do dir
+            save(f) = savepar(f, loadpar(datafile("test.par")))
+            out = joinpath(dir, "out.par")
+            save(out)
+            write(joinpath(dir, "plain"), "")
+            @test filemode(out) == filemode(joinpath(dir, "plain"))
+            @test_throws Exception save(mkdir(joinpath(dir, "sub")))
+            @test isdir(joinpath(dir, "sub"))
+            if !Sys.iswindows()
+                chmod(out, 0o640)
+                save(out)
+                @test filemode(out) & 0o777 == 0o640
+                link = joinpath(dir, "link.par")
+                symlink(basename(out), link)
+                save(link)
+                @test islink(link) && read(link) == read(out)
+                locked = joinpath(dir, "locked.par")
+                write(locked, "keep")
+                chmod(locked, 0o444)
+                # Root may write to read-only files.
+                if !success(`test -w $locked`)
+                    @test_throws SystemError save(locked)
+                    @test read(locked, String) == "keep"
+                end
+                save("/dev/null")
+                @test !isfile("/dev/null")
+            end
+        end
+    end
+
+    @testset "TOAs that would be misread" begin
+        mktempdir() do dir
+            out = joinpath(dir, "x.tim")
+            # Small values keep their digits when another field changes.
+            write(out, "FORMAT 1\na.ar 1400.12345678 55000.25 0.00012 ao\n")
+            toas = loadtoas(out)
+            toas[2][:obs] = "gbt"
+            savetoas(out, toas)
+            @test readlines(out)[2] == "a.ar 1400.12345678 55000.25 0.00012 gbt"
+
+            # After FORMAT 1, no line is a Princeton or Parkes TOA.
+            names = [[" " * "x"^n for n in 1:40]; "a"; "é.ar"]
+            for name in names
+                write(out, "FORMAT 1\nc a note\n$name 1400.000 55000.123456789 1.0 ao\n")
+                _, note, toa = loadtoas(out)
+                @test note[:kind] == :comment
+                @test (toa[:format], toa[:freq], toa[:obs]) == (:tempo2, 1400.0, "ao")
+            end
+
+            toa(; fields...) = merge(
+                TEMPOFiles.parsetoa("a.ar 1400 55000.25 1 1", :tempo2),
+                Dict{Symbol, Any}(:raw => nothing), Dict{Symbol, Any}(fields),
+            )
+            rm(out)
+            for (format, field) in (
+                    :itoa => (:toaerr => 1000.0), :itoa => (:dm => 1000.0),
+                    :parkes => (:toaerr => 1.0e5), :parkes => (:phase => 1.0e5),
+                    :princeton => (:toaerr => 1.0e6), :princeton => (:freq => 1.0e5),
+                    :princeton => (:toaerr => 0.004), :tempo2 => (:name => "a b"),
+                    :tempo2 => (:flags => TEMPOFiles.OrderedDict("fe" => "", "be" => "x")),
+                    :tempo2 => (:toamjdf => 1.25),
+                )
+                @test_throws ArgumentError savetoas(out, [toa(; [field]...)]; format)
+                @test isempty(readdir(dir))
+            end
+
+            # An MJD is rounded, not cut, to the decimals that fit.
+            savetoas(out, [toa(; toamjdf = 0.12345678901239, decimals = 15)]; format = :itoa)
+            @test occursin("55000.1234567890124", read(out, String))
+        end
+    end
+
+    @testset "A polyco site too wide for its column" begin
+        blocks = loadpolycos(datafile("test.polycos"))
+        blocks[1][1][:obs] = "arecibo"
+        mktempdir() do dir
+            @test_throws ArgumentError savepolycos(joinpath(dir, "x"), blocks)
+        end
+    end
+
     @testset "Aqua" begin
         Aqua.test_all(TEMPOFiles)
     end

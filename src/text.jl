@@ -1,15 +1,31 @@
 # Helpers for TEMPO's text formats: line styles, numbers and precise MJDs.
 
 # Write the file at `path` with `f(io)`, atomically: to a temporary file next
-# to it, renamed over `path` once complete. On any error, nothing is left.
+# to it, renamed over `path` once complete. On any error, nothing is left. A
+# link is followed, and an existing file must be writable, and keeps its mode.
 function atomically(f, path::AbstractString)
-    tmp, io = mktemp(dirname(abspath(path)))
+    if ispath(path) && !isfile(path)
+        # A device or a pipe cannot be replaced. A directory is an error.
+        open(f, path, "w")
+        return nothing
+    end
+    exists = isfile(path)
+    # A rename would replace even a file that may not be written.
+    exists && close(open(path, "r+"))
+    target = path
+    for _ in 1:40  # As in Linux; ends a loop of links.
+        islink(target) || break
+        target = joinpath(dirname(target), readlink(target))
+    end
+    tmp = tempname(dirname(abspath(target)); cleanup = false)
     try
-        f(io)
-        close(io)
-        mv(tmp, path; force = true)
+        open(tmp, "w") do io
+            exists && chmod(tmp, filemode(path) & 0o7777)
+            f(io)
+        end
+        # Not `mv`, which first deletes what is there, even a directory.
+        Base.Filesystem.rename(tmp, target)
     catch
-        close(io)
         rm(tmp; force = true)
         rethrow()
     end
@@ -84,12 +100,23 @@ end
 # An MJD with exactly `decimals` digits after the point, rounding the
 # fraction and carrying into the day if needed.
 function formatmjd(day, frac, decimals)
+    0 ≤ frac < 1 || throw(ArgumentError("the fraction of an MJD must be in [0, 1), got $frac"))
     f = @sprintf("%.*f", decimals, frac)
     if startswith(f, '1')
         day += 1
         f = @sprintf("%.*f", decimals, 0.0)
     end
     return string(day) * f[2:end]
+end
+
+# `x` with at least `decimals` digits after the point, and as many more as it
+# takes to read back the same number.
+function atleast(x, decimals)
+    for d in decimals:17
+        s = @sprintf("%.*f", d, x)
+        parse(Float64, s) == x && return s
+    end
+    return display(Float64(x))
 end
 
 decimalsof(s) = (t = strip(s); dot = findfirst('.', t); dot === nothing ? 0 : length(t) - dot)

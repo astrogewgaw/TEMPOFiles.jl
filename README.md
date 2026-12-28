@@ -49,7 +49,7 @@ blocks = loadpolycos("polyco.dat")   # a vector of (meta, coeffs)
 res = loadresiduals("resid2.tmp")    # res[:barytoas], res[:postfittime], ...
 ```
 
-Saving what was loaded writes the same file, byte for byte: comments, blank lines and commands are kept, along with the digits of every value and the line endings. Only the values you change are formatted afresh, as `TEMPO` formats them; a value too wide for its column is an error rather than a shifted column. TOAs and polyco epochs keep their full precision, as an integer day and a fraction (`:toamjdi` and `:toamjdf`). Files are written atomically.
+Saving what was loaded writes the same file, byte for byte: comments, blank lines and commands are kept, along with the digits of every value and the line endings. Only the values you change are formatted afresh, as `TEMPO` formats them; a value too wide for its column is an error rather than a shifted column. Mixed line endings, and blank lines between polycos, are not kept. A TOA saved in another format loses what that format has no place for: flags outside `TEMPO2`, and the DM and phase offset in it. TOAs and polyco epochs keep their full precision, as an integer day and a fraction (`:toamjdi` and `:toamjdf`). Files are written atomically.
 
 ## Testing
 

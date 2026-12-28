@@ -87,6 +87,9 @@ function polycolines(meta, coeffs)
         unchanged && return raw
     end
     isempty(coeffs) && throw(ArgumentError("a polyco block needs coefficients"))
+    # The site needs a space before it.
+    ncodeunits(fields[:obs]) ≤ 4 ||
+        throw(ArgumentError("polyco site `$(fields[:obs])` is wider than 4 columns"))
     l1 = rpad(fields[:psr], 10) * lpad(fields[:date], 10) * lpad(fields[:utc], 11) *
         lpad(formatmjd(tmidi, tmidf, 11), 20) * @sprintf("%21.6f", fields[:dm])
     doppler, log10rms = get(fields, :doppler, nothing), get(fields, :log10rms, nothing)
